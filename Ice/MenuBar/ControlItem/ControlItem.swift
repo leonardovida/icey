@@ -166,6 +166,11 @@ final class ControlItem {
         statusItem.isVisible
     }
 
+    /// The image the control item's button shows in the menu bar.
+    var buttonImage: NSImage? {
+        statusItem.button?.image
+    }
+
     /// The corresponding section name for the control item.
     var sectionName: MenuBarSection.Name {
         switch identifier {

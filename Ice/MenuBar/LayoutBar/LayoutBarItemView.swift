@@ -112,6 +112,11 @@ final class LayoutBarItemView: NSView {
                 self.toolTip = String(localized: "\(item.displayName) — cannot be hidden on this version of macOS")
             }
         }
+        if #available(macOS 27.0, *), item.tag == .visibleControlItem {
+            // macOS 27 orders the bar itself, and a drop of the Ice icon changes nothing.
+            self.isEnabled = false
+            self.toolTip = String(localized: "\(item.displayName) — macOS places this item on this version of macOS")
+        }
 
         configureCancellables()
     }
@@ -154,9 +159,109 @@ final class LayoutBarItemView: NSView {
                     }
                 }
                 .store(in: &c)
+
+            if #available(macOS 27.0, *), item.tag == .visibleControlItem {
+                // Redraw the Ice icon when the user picks another icon, or when it switches
+                // between its shown and hidden images. Wait a turn of the main queue, so the
+                // control item has updated its button first.
+                let state = appState.menuBarManager.section(withName: .visible)?.controlItem.$state
+                    .map { _ in () }
+                    .eraseToAnyPublisher() ?? Empty().eraseToAnyPublisher()
+                appState.settings.general.$iceIcon
+                    .map { _ in () }
+                    .merge(with: state)
+                    .receive(on: DispatchQueue.main)
+                    .sink { [weak self] in
+                        self?.updateControlItemImage()
+                    }
+                    .store(in: &c)
+            }
         }
 
         cancellables = c
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if #available(macOS 27.0, *) {
+            updateControlItemImage()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if #available(macOS 27.0, *) {
+            updateControlItemImage()
+        }
+    }
+
+    /// Draws the Ice icon from its button's image.
+    ///
+    /// macOS 27 captures no image of Ice's own items, so the Ice icon had no image,
+    /// was zero points wide, and could not be seen in the layout.
+    @available(macOS 27.0, *)
+    private func updateControlItemImage() {
+        guard
+            item.tag == .visibleControlItem,
+            let image = appState?.menuBarManager.section(withName: .visible)?.controlItem.buttonImage,
+            image.size.width > 0,
+            image.size.height > 0
+        else {
+            return
+        }
+        // The item's own frame when it is sensible, or the image with some padding.
+        let padding: CGFloat = 10
+        let size = CGSize(
+            width: max(item.bounds.width, image.size.width + padding),
+            height: max(item.bounds.height, image.size.height)
+        )
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        guard
+            size.width.isFinite,
+            size.height.isFinite,
+            size.width <= Self.maxWidth,
+            let pixelsWide = Int(exactly: (size.width * scale).rounded(.up)),
+            let pixelsHigh = Int(exactly: (size.height * scale).rounded(.up)),
+            let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixelsWide,
+                pixelsHigh: pixelsHigh,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ),
+            let context = NSGraphicsContext(bitmapImageRep: rep)
+        else {
+            return
+        }
+        rep.size = size
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let imageRect = CGRect(
+                x: ((size.width - image.size.width) / 2).rounded(),
+                y: ((size.height - image.size.height) / 2).rounded(),
+                width: image.size.width,
+                height: image.size.height
+            )
+            image.draw(in: imageRect)
+            if image.isTemplate {
+                // A template image draws black. Tint it like the other text in the pane.
+                NSColor.labelColor.set()
+                imageRect.fill(using: .sourceAtop)
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let cgImage = rep.cgImage else {
+            return
+        }
+        cachedImage = MenuBarItemImageCache.CapturedImage(cgImage: cgImage, scale: scale)
     }
 
     /// Provides an alert to display when the item view is disabled.

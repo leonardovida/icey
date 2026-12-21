@@ -7,7 +7,7 @@ name: Usage stats
 # views, clones, popular referrers and popular paths.
 #
 # Secrets:
-#   ICEY_STATS_INGEST_TOKEN  set by icey-stats' scripts/deploy.py, never by hand.
+#   ICEY_STATS_INGEST_TOKEN  managed separately from application releases.
 #   ICEY_TRAFFIC_TOKEN       optional. A fine-grained token for this repository
 #                            with "Administration: read", which the traffic
 #                            endpoints need. Without it, traffic is skipped.
@@ -29,6 +29,8 @@ concurrency:
 
 jobs:
   send:
+    # Only the owner's default branch can supply live data. Public code runs on GitHub-hosted CI.
+    if: github.repository == 'leonardovida/icey' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -48,6 +50,12 @@ jobs:
           import urllib.error
           import urllib.request
 
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          opener = urllib.request.build_opener(NoRedirect)
+
           def gh(path, token, base=None):
               request = urllib.request.Request(
                   (base or f"https://api.github.com/repos/{os.environ['REPO']}") + path,
@@ -58,7 +66,7 @@ jobs:
                       "User-Agent": "icey-usage-stats",
                   },
               )
-              with urllib.request.urlopen(request, timeout=30) as response:
+              with opener.open(request, timeout=30) as response:
                   return json.load(response)
 
           ingest_token = os.environ.get("INGEST_TOKEN", "")
@@ -103,6 +111,7 @@ jobs:
               ],
           }
 
+          traffic_failed = False
           traffic_token = os.environ.get("TRAFFIC_TOKEN", "")
           if not traffic_token:
               print("::notice::ICEY_TRAFFIC_TOKEN is not set, so traffic is skipped.")
@@ -115,7 +124,11 @@ jobs:
                       "paths": gh("/traffic/popular/paths", traffic_token),
                   }
               except urllib.error.HTTPError as error:
-                  print(f"::notice::Traffic skipped: GitHub answered HTTP {error.code}.")
+                  traffic_failed = True
+                  print(f"::warning::GitHub traffic returned HTTP {error.code}. Check ICEY_TRAFFIC_TOKEN and its expiry.")
+              except (urllib.error.URLError, TimeoutError):
+                  traffic_failed = True
+                  print("::warning::GitHub traffic was unavailable.")
 
           print(f"Snapshot: {len(snapshot['releases'])} releases, traffic {'included' if 'traffic' in snapshot else 'skipped'}.")
           request = urllib.request.Request(
@@ -125,7 +138,7 @@ jobs:
               headers={"Authorization": f"Bearer {ingest_token}", "Content-Type": "application/json"},
           )
           try:
-              with urllib.request.urlopen(request, timeout=30) as response:
+              with opener.open(request, timeout=30) as response:
                   status = response.status
           except urllib.error.HTTPError as error:
               status = error.code
@@ -136,4 +149,7 @@ jobs:
               print(f"::error::icey-stats answered HTTP {status}.")
               sys.exit(1)
           print(f"icey-stats answered HTTP {status}.")
+          if traffic_failed:
+              print("::error::Public statistics were delivered without the configured traffic data.")
+              sys.exit(1)
           PY

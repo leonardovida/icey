@@ -664,7 +664,13 @@ final class MenuBarItemImageCache: ObservableObject {
         guard ScreenCapture.cachedCheckPermissions() else {
             return true
         }
-        let items = appState?.itemManager.itemCache[section] ?? []
+        var items = appState?.itemManager.itemCache[section] ?? []
+        if #available(macOS 27.0, *) {
+            // macOS 27 captures no image of Ice's own items, so they say nothing
+            // about whether capturing worked. A section holding only the Ice icon
+            // showed "Unable to display menu bar items".
+            items.removeAll { $0.isControlItem }
+        }
         guard !items.isEmpty else {
             return false
         }
